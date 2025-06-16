@@ -1,0 +1,211 @@
+(define-constant CONTRACT_OWNER tx-sender)
+(define-constant ERR_NOT_AUTHORIZED (err u100))
+(define-constant ERR_ALREADY_MEMBER (err u101))
+(define-constant ERR_NOT_MEMBER (err u102))
+(define-constant ERR_PROPOSAL_NOT_FOUND (err u103))
+(define-constant ERR_VOTING_ENDED (err u104))
+(define-constant ERR_VOTING_ACTIVE (err u105))
+(define-constant ERR_ALREADY_VOTED (err u106))
+(define-constant ERR_INSUFFICIENT_DUES (err u107))
+(define-constant ERR_INVALID_AMOUNT (err u108))
+
+(define-data-var union-name (string-ascii 50) "")
+(define-data-var membership-fee uint u1000000)
+(define-data-var proposal-counter uint u0)
+(define-data-var union-treasury uint u0)
+
+(define-map members principal 
+  {
+    joined-at: uint,
+    dues-paid: uint,
+    active: bool
+  }
+)
+
+(define-map proposals uint
+  {
+    title: (string-ascii 100),
+    description: (string-ascii 500),
+    proposer: principal,
+    created-at: uint,
+    voting-end: uint,
+    yes-votes: uint,
+    no-votes: uint,
+    executed: bool,
+    proposal-type: (string-ascii 20)
+  }
+)
+
+(define-map votes {proposal-id: uint, voter: principal} bool)
+
+(define-map union-officers principal (string-ascii 20))
+
+(define-public (initialize-union (name (string-ascii 50)) (fee uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (var-set union-name name)
+    (var-set membership-fee fee)
+    (map-set union-officers tx-sender "president")
+    (map-set members tx-sender {
+      joined-at: stacks-block-height,
+      dues-paid: u0,
+      active: true
+    })
+    (ok true)
+  )
+)
+
+(define-public (join-union)
+  (let ((current-fee (var-get membership-fee)))
+    (asserts! (is-none (map-get? members tx-sender)) ERR_ALREADY_MEMBER)
+    (try! (stx-transfer? current-fee tx-sender (as-contract tx-sender)))
+    (var-set union-treasury (+ (var-get union-treasury) current-fee))
+    (map-set members tx-sender {
+      joined-at: stacks-block-height,
+      dues-paid: current-fee,
+      active: true
+    })
+    (ok true)
+  )
+)
+
+(define-public (pay-dues (amount uint))
+  (let ((member-data (unwrap! (map-get? members tx-sender) ERR_NOT_MEMBER)))
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (var-set union-treasury (+ (var-get union-treasury) amount))
+    (map-set members tx-sender (merge member-data {
+      dues-paid: (+ (get dues-paid member-data) amount)
+    }))
+    (ok true)
+  )
+)
+
+(define-public (create-proposal (title (string-ascii 100)) (description (string-ascii 500)) (voting-duration uint) (prop-type (string-ascii 20)))
+  (let ((proposal-id (+ (var-get proposal-counter) u1)))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (map-set proposals proposal-id {
+      title: title,
+      description: description,
+      proposer: tx-sender,
+      created-at: stacks-block-height,
+      voting-end: (+ stacks-block-height voting-duration),
+      yes-votes: u0,
+      no-votes: u0,
+      executed: false,
+      proposal-type: prop-type
+    })
+    (var-set proposal-counter proposal-id)
+    (ok proposal-id)
+  )
+)
+
+(define-public (vote-on-proposal (proposal-id uint) (vote-yes bool))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+        (vote-key {proposal-id: proposal-id, voter: tx-sender}))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (<= stacks-block-height (get voting-end proposal)) ERR_VOTING_ENDED)
+    (asserts! (is-none (map-get? votes vote-key)) ERR_ALREADY_VOTED)
+    (map-set votes vote-key vote-yes)
+    (if vote-yes
+      (map-set proposals proposal-id (merge proposal {
+        yes-votes: (+ (get yes-votes proposal) u1)
+      }))
+      (map-set proposals proposal-id (merge proposal {
+        no-votes: (+ (get no-votes proposal) u1)
+      }))
+    )
+    (ok true)
+  )
+)
+
+(define-public (execute-proposal (proposal-id uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND)))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (> stacks-block-height (get voting-end proposal)) ERR_VOTING_ACTIVE)
+    (asserts! (not (get executed proposal)) ERR_VOTING_ENDED)
+    (asserts! (> (get yes-votes proposal) (get no-votes proposal)) ERR_NOT_AUTHORIZED)
+    (map-set proposals proposal-id (merge proposal {executed: true}))
+    (ok true)
+  )
+)
+
+(define-public (appoint-officer (member principal) (position (string-ascii 20)))
+  (begin
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? members member)) ERR_NOT_MEMBER)
+    (map-set union-officers member position)
+    (ok true)
+  )
+)
+
+(define-public (remove-member (member principal))
+  (let ((member-data (unwrap! (map-get? members member) ERR_NOT_MEMBER)))
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (map-set members member (merge member-data {active: false}))
+    (ok true)
+  )
+)
+
+(define-public (distribute-funds (recipient principal) (amount uint))
+  (begin
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (<= amount (var-get union-treasury)) ERR_INSUFFICIENT_DUES)
+    (try! (as-contract (stx-transfer? amount tx-sender recipient)))
+    (var-set union-treasury (- (var-get union-treasury) amount))
+    (ok true)
+  )
+)
+
+(define-read-only (get-union-info)
+  {
+    name: (var-get union-name),
+    membership-fee: (var-get membership-fee),
+    treasury: (var-get union-treasury),
+    total-proposals: (var-get proposal-counter)
+  }
+)
+
+(define-read-only (get-member-info (member principal))
+  (map-get? members member)
+)
+
+(define-read-only (get-proposal (proposal-id uint))
+  (map-get? proposals proposal-id)
+)
+
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+  (map-get? votes {proposal-id: proposal-id, voter: voter})
+)
+
+(define-read-only (get-officer-position (officer principal))
+  (map-get? union-officers officer)
+)
+
+(define-read-only (is-member (address principal))
+  (match (map-get? members address)
+    member-data (get active member-data)
+    false
+  )
+)
+
+(define-read-only (get-proposal-results (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    proposal {
+      proposal-id: proposal-id,
+      yes-votes: (get yes-votes proposal),
+      no-votes: (get no-votes proposal),
+      total-votes: (+ (get yes-votes proposal) (get no-votes proposal)),
+      passed: (> (get yes-votes proposal) (get no-votes proposal)),
+      voting-ended: (> stacks-block-height (get voting-end proposal))
+    }
+    {
+      proposal-id: u0,
+      yes-votes: u0,
+      no-votes: u0,
+      total-votes: u0,
+      passed: false,
+      voting-ended: false
+    }
+  )
+)
