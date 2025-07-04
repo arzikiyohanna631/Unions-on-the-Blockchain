@@ -209,3 +209,96 @@
     }
   )
 )
+
+(define-map member-reputation principal
+  {
+    proposals-created: uint,
+    votes-cast: uint,
+    dues-payments: uint,
+    reputation-score: uint,
+    last-activity: uint
+  }
+)
+
+(define-map reputation-leaderboard uint principal)
+(define-data-var leaderboard-size uint u0)
+
+(define-public (update-reputation-on-proposal (member principal))
+  (let ((current-rep (default-to {proposals-created: u0, votes-cast: u0, dues-payments: u0, reputation-score: u0, last-activity: u0} (map-get? member-reputation member))))
+    (let ((new-proposals (+ (get proposals-created current-rep) u1))
+          (new-score (+ (get reputation-score current-rep) u10)))
+      (map-set member-reputation member (merge current-rep {
+        proposals-created: new-proposals,
+        reputation-score: new-score,
+        last-activity: stacks-block-height
+      }))
+      (unwrap! (update-leaderboard member new-score) (err u200))
+      (ok true)
+   )
+  )
+)
+
+(define-public (update-reputation-on-vote (member principal))
+  (let ((current-rep (default-to {proposals-created: u0, votes-cast: u0, dues-payments: u0, reputation-score: u0, last-activity: u0} (map-get? member-reputation member))))
+    (let ((new-votes (+ (get votes-cast current-rep) u1))
+          (new-score (+ (get reputation-score current-rep) u3)))
+      (map-set member-reputation member (merge current-rep {
+        votes-cast: new-votes,
+        reputation-score: new-score,
+        last-activity: stacks-block-height
+      }))
+      (unwrap! (update-leaderboard member new-score) (err u200))
+      (ok true)
+    )
+  )
+)
+
+(define-public (update-reputation-on-dues (member principal))
+  (let ((current-rep (default-to {proposals-created: u0, votes-cast: u0, dues-payments: u0, reputation-score: u0, last-activity: u0} (map-get? member-reputation member))))
+    (let ((new-payments (+ (get dues-payments current-rep) u1))
+          (new-score (+ (get reputation-score current-rep) u5)))
+      (map-set member-reputation member (merge current-rep {
+        dues-payments: new-payments,
+        reputation-score: new-score,
+        last-activity: stacks-block-height
+      }))
+      (unwrap! (update-leaderboard member new-score) (err u200))
+      (ok true)
+    )
+  )
+)
+
+(define-private (update-leaderboard (member principal) (score uint))
+  (let ((current-size (var-get leaderboard-size)))
+    (if (< current-size u10)
+      (begin
+        (map-set reputation-leaderboard current-size member)
+        (var-set leaderboard-size (+ current-size u1))
+        (ok true)
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-read-only (get-member-reputation (member principal))
+  (map-get? member-reputation member)
+)
+
+(define-read-only (get-top-members)
+  (let ((size (var-get leaderboard-size)))
+    {
+      top-1: (map-get? reputation-leaderboard u0),
+      top-2: (map-get? reputation-leaderboard u1),
+      top-3: (map-get? reputation-leaderboard u2),
+      total-tracked: size
+    }
+  )
+)
+
+(define-read-only (is-high-reputation (member principal))
+  (match (map-get? member-reputation member)
+    rep-data (>= (get reputation-score rep-data) u50)
+    false
+  )
+)
