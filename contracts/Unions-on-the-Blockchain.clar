@@ -9,6 +9,16 @@
 (define-constant ERR_INSUFFICIENT_DUES (err u107))
 (define-constant ERR_INVALID_AMOUNT (err u108))
 
+(define-constant ERR_TREASURY_FROZEN (err u109))
+(define-constant ERR_FREEZE_NOT_ACTIVE (err u110))
+(define-constant ERR_FREEZE_VOTING_ACTIVE (err u111))
+
+(define-data-var treasury-frozen bool false)
+(define-data-var freeze-activated-at uint u0)
+(define-data-var freeze-voting-end uint u0)
+(define-data-var freeze-votes-confirm uint u0)
+(define-data-var freeze-votes-lift uint u0)
+
 (define-data-var union-name (string-ascii 50) "")
 (define-data-var membership-fee uint u1000000)
 (define-data-var proposal-counter uint u0)
@@ -301,4 +311,74 @@
     rep-data (>= (get reputation-score rep-data) u50)
     false
   )
+)
+
+
+(define-map freeze-voters principal bool)
+
+(define-public (activate-emergency-freeze)
+  (begin
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (not (var-get treasury-frozen)) ERR_TREASURY_FROZEN)
+    (var-set treasury-frozen true)
+    (var-set freeze-activated-at stacks-block-height)
+    (var-set freeze-voting-end (+ stacks-block-height u144))
+    (var-set freeze-votes-confirm u0)
+    (var-set freeze-votes-lift u0)
+    (ok true)
+  )
+)
+
+(define-public (vote-freeze-resolution (confirm-freeze bool))
+  (let ((voting-end (var-get freeze-voting-end)))
+    (asserts! (var-get treasury-frozen) ERR_FREEZE_NOT_ACTIVE)
+    (asserts! (<= stacks-block-height voting-end) ERR_VOTING_ENDED)
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (is-none (map-get? freeze-voters tx-sender)) ERR_ALREADY_VOTED)
+    (map-set freeze-voters tx-sender confirm-freeze)
+    (if confirm-freeze
+      (var-set freeze-votes-confirm (+ (var-get freeze-votes-confirm) u1))
+      (var-set freeze-votes-lift (+ (var-get freeze-votes-lift) u1))
+    )
+    (ok true)
+  )
+)
+
+(define-public (resolve-emergency-freeze)
+  (let ((voting-end (var-get freeze-voting-end))
+        (confirm-votes (var-get freeze-votes-confirm))
+        (lift-votes (var-get freeze-votes-lift)))
+    (asserts! (var-get treasury-frozen) ERR_FREEZE_NOT_ACTIVE)
+    (asserts! (> stacks-block-height voting-end) ERR_FREEZE_VOTING_ACTIVE)
+    (if (> lift-votes confirm-votes)
+      (begin
+        (var-set treasury-frozen false)
+        (map-delete freeze-voters tx-sender)
+        (ok "freeze-lifted")
+      )
+      (ok "freeze-confirmed")
+    )
+  )
+)
+
+(define-public (distribute-funds-with-freeze-check (recipient principal) (amount uint))
+  (begin
+    (asserts! (not (var-get treasury-frozen)) ERR_TREASURY_FROZEN)
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (<= amount (var-get union-treasury)) ERR_INSUFFICIENT_DUES)
+    (try! (as-contract (stx-transfer? amount tx-sender recipient)))
+    (var-set union-treasury (- (var-get union-treasury) amount))
+    (ok true)
+  )
+)
+
+(define-read-only (get-freeze-status)
+  {
+    frozen: (var-get treasury-frozen),
+    activated-at: (var-get freeze-activated-at),
+    voting-end: (var-get freeze-voting-end),
+    confirm-votes: (var-get freeze-votes-confirm),
+    lift-votes: (var-get freeze-votes-lift),
+    voting-active: (and (var-get treasury-frozen) (<= stacks-block-height (var-get freeze-voting-end)))
+  }
 )
