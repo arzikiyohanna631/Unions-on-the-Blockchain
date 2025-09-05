@@ -13,6 +13,19 @@
 (define-constant ERR_FREEZE_NOT_ACTIVE (err u110))
 (define-constant ERR_FREEZE_VOTING_ACTIVE (err u111))
 
+(define-constant ERR_STRIKE_NOT_AUTHORIZED (err u112))
+(define-constant ERR_STRIKE_ALREADY_ACTIVE (err u113))
+(define-constant ERR_NOT_STRIKING (err u114))
+(define-constant ERR_INSUFFICIENT_STRIKE_FUNDS (err u115))
+
+(define-data-var strike-authorized bool false)
+(define-data-var strike-start-block uint u0)
+(define-data-var strike-duration uint u0)
+(define-data-var strike-fund-total uint u0)
+(define-data-var strike-authorization-votes-yes uint u0)
+(define-data-var strike-authorization-votes-no uint u0)
+(define-data-var strike-voting-end uint u0)
+
 (define-data-var treasury-frozen bool false)
 (define-data-var freeze-activated-at uint u0)
 (define-data-var freeze-voting-end uint u0)
@@ -380,5 +393,92 @@
     confirm-votes: (var-get freeze-votes-confirm),
     lift-votes: (var-get freeze-votes-lift),
     voting-active: (and (var-get treasury-frozen) (<= stacks-block-height (var-get freeze-voting-end)))
+  }
+)
+
+
+(define-map strike-fund-contributions principal uint)
+(define-map strike-participants principal bool)
+(define-map strike-authorization-voters principal bool)
+
+(define-public (propose-strike-authorization (duration uint) (voting-period uint))
+  (begin
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (not (var-get strike-authorized)) ERR_STRIKE_ALREADY_ACTIVE)
+    (var-set strike-duration duration)
+    (var-set strike-voting-end (+ stacks-block-height voting-period))
+    (var-set strike-authorization-votes-yes u0)
+    (var-set strike-authorization-votes-no u0)
+    (ok true)
+  )
+)
+
+(define-public (vote-strike-authorization (support bool))
+  (begin
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (<= stacks-block-height (var-get strike-voting-end)) ERR_VOTING_ENDED)
+    (asserts! (is-none (map-get? strike-authorization-voters tx-sender)) ERR_ALREADY_VOTED)
+    (map-set strike-authorization-voters tx-sender support)
+    (if support
+      (var-set strike-authorization-votes-yes (+ (var-get strike-authorization-votes-yes) u1))
+      (var-set strike-authorization-votes-no (+ (var-get strike-authorization-votes-no) u1))
+    )
+    (ok true)
+  )
+)
+
+(define-public (authorize-strike)
+  (begin
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (> stacks-block-height (var-get strike-voting-end)) ERR_VOTING_ACTIVE)
+    (asserts! (> (var-get strike-authorization-votes-yes) (var-get strike-authorization-votes-no)) ERR_NOT_AUTHORIZED)
+    (var-set strike-authorized true)
+    (var-set strike-start-block stacks-block-height)
+    (ok true)
+  )
+)
+
+(define-public (contribute-to-strike-fund (amount uint))
+  (let ((current-contribution (default-to u0 (map-get? strike-fund-contributions tx-sender))))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (map-set strike-fund-contributions tx-sender (+ current-contribution amount))
+    (var-set strike-fund-total (+ (var-get strike-fund-total) amount))
+    (ok true)
+  )
+)
+
+(define-public (join-strike)
+  (begin
+    (asserts! (var-get strike-authorized) ERR_STRIKE_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (<= stacks-block-height (+ (var-get strike-start-block) (var-get strike-duration))) ERR_VOTING_ENDED)
+    (map-set strike-participants tx-sender true)
+    (ok true)
+  )
+)
+
+(define-public (distribute-strike-support (recipient principal) (amount uint))
+  (begin
+    (asserts! (var-get strike-authorized) ERR_STRIKE_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (asserts! (is-some (map-get? strike-participants recipient)) ERR_NOT_STRIKING)
+    (asserts! (<= amount (var-get strike-fund-total)) ERR_INSUFFICIENT_STRIKE_FUNDS)
+    (try! (as-contract (stx-transfer? amount tx-sender recipient)))
+    (var-set strike-fund-total (- (var-get strike-fund-total) amount))
+    (ok true)
+  )
+)
+
+(define-read-only (get-strike-status)
+  {
+    authorized: (var-get strike-authorized),
+    start-block: (var-get strike-start-block),
+    duration: (var-get strike-duration),
+    fund-total: (var-get strike-fund-total),
+    voting-end: (var-get strike-voting-end),
+    yes-votes: (var-get strike-authorization-votes-yes),
+    no-votes: (var-get strike-authorization-votes-no)
   }
 )
