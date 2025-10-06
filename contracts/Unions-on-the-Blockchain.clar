@@ -18,6 +18,13 @@
 (define-constant ERR_NOT_STRIKING (err u114))
 (define-constant ERR_INSUFFICIENT_STRIKE_FUNDS (err u115))
 
+(define-constant ERR_SKILL_EXISTS (err u116))
+(define-constant ERR_JOB_NOT_FOUND (err u117))
+(define-constant ERR_ALREADY_APPLIED (err u118))
+(define-constant ERR_INVALID_SKILL (err u119))
+
+(define-data-var job-counter uint u0)
+
 (define-data-var strike-authorized bool false)
 (define-data-var strike-start-block uint u0)
 (define-data-var strike-duration uint u0)
@@ -481,4 +488,120 @@
     yes-votes: (var-get strike-authorization-votes-yes),
     no-votes: (var-get strike-authorization-votes-no)
   }
+)
+
+
+(define-map member-skills {member: principal, skill-id: uint}
+  {
+    skill-name: (string-ascii 50),
+    proficiency: (string-ascii 20),
+    certified: bool,
+    registered-at: uint
+  }
+)
+
+(define-map skill-count principal uint)
+
+(define-map job-postings uint
+  {
+    title: (string-ascii 100),
+    description: (string-ascii 300),
+    required-skills: (string-ascii 200),
+    posted-by: principal,
+    posted-at: uint,
+    expires-at: uint,
+    compensation: uint,
+    filled: bool
+  }
+)
+
+(define-map job-applications {job-id: uint, applicant: principal}
+  {
+    applied-at: uint,
+    skills-matched: (string-ascii 200),
+    status: (string-ascii 20)
+  }
+)
+
+(define-public (register-skill (skill-name (string-ascii 50)) (proficiency (string-ascii 20)) (certified bool))
+  (let ((member-skill-count (default-to u0 (map-get? skill-count tx-sender))))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (> (len skill-name) u0) ERR_INVALID_SKILL)
+    (map-set member-skills {member: tx-sender, skill-id: member-skill-count}
+      {
+        skill-name: skill-name,
+        proficiency: proficiency,
+        certified: certified,
+        registered-at: stacks-block-height
+      }
+    )
+    (map-set skill-count tx-sender (+ member-skill-count u1))
+    (ok member-skill-count)
+  )
+)
+
+(define-public (post-job (title (string-ascii 100)) (description (string-ascii 300)) (skills (string-ascii 200)) (duration uint) (compensation uint))
+  (let ((job-id (+ (var-get job-counter) u1)))
+    (asserts! (is-some (map-get? union-officers tx-sender)) ERR_NOT_AUTHORIZED)
+    (map-set job-postings job-id
+      {
+        title: title,
+        description: description,
+        required-skills: skills,
+        posted-by: tx-sender,
+        posted-at: stacks-block-height,
+        expires-at: (+ stacks-block-height duration),
+        compensation: compensation,
+        filled: false
+      }
+    )
+    (var-set job-counter job-id)
+    (ok job-id)
+  )
+)
+
+(define-public (apply-to-job (job-id uint) (skills-matched (string-ascii 200)))
+  (let ((job (unwrap! (map-get? job-postings job-id) ERR_JOB_NOT_FOUND))
+        (app-key {job-id: job-id, applicant: tx-sender}))
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (<= stacks-block-height (get expires-at job)) ERR_VOTING_ENDED)
+    (asserts! (not (get filled job)) ERR_VOTING_ENDED)
+    (asserts! (is-none (map-get? job-applications app-key)) ERR_ALREADY_APPLIED)
+    (map-set job-applications app-key
+      {
+        applied-at: stacks-block-height,
+        skills-matched: skills-matched,
+        status: "pending"
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (mark-job-filled (job-id uint))
+  (let ((job (unwrap! (map-get? job-postings job-id) ERR_JOB_NOT_FOUND)))
+    (asserts! (is-eq tx-sender (get posted-by job)) ERR_NOT_AUTHORIZED)
+    (map-set job-postings job-id (merge job {filled: true}))
+    (ok true)
+  )
+)
+
+(define-read-only (get-member-skills (member principal) (skill-id uint))
+  (map-get? member-skills {member: member, skill-id: skill-id})
+)
+
+(define-read-only (get-member-skill-count (member principal))
+  (default-to u0 (map-get? skill-count member))
+)
+
+(define-read-only (get-job-posting (job-id uint))
+  (map-get? job-postings job-id)
+)
+
+(define-read-only (get-job-application (job-id uint) (applicant principal))
+  (map-get? job-applications {job-id: job-id, applicant: applicant})
+)
+
+(define-read-only (get-active-jobs-count)
+  (var-get job-counter)
 )
