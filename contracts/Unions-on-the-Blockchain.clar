@@ -23,6 +23,13 @@
 (define-constant ERR_ALREADY_APPLIED (err u118))
 (define-constant ERR_INVALID_SKILL (err u119))
 
+(define-constant ERR_CANNOT_DELEGATE_TO_SELF (err u120))
+(define-constant ERR_DELEGATION_LOOP (err u121))
+(define-constant ERR_NO_DELEGATION (err u122))
+
+(define-map delegations principal principal)
+(define-map delegation-power principal uint)
+
 (define-data-var job-counter uint u0)
 
 (define-data-var strike-authorized bool false)
@@ -604,4 +611,70 @@
 
 (define-read-only (get-active-jobs-count)
   (var-get job-counter)
+)
+
+(define-public (delegate-voting-power (delegate principal))
+  (begin
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (is-some (map-get? members delegate)) ERR_NOT_MEMBER)
+    (asserts! (not (is-eq tx-sender delegate)) ERR_CANNOT_DELEGATE_TO_SELF)
+    (asserts! (is-none (map-get? delegations delegate)) ERR_DELEGATION_LOOP)
+    (match (map-get? delegations tx-sender)
+      old-delegate
+        (let ((old-power (default-to u1 (map-get? delegation-power old-delegate))))
+          (map-set delegation-power old-delegate (- old-power u1))
+          true
+        )
+      true
+    )
+    (let ((current-power (default-to u1 (map-get? delegation-power delegate))))
+      (map-set delegations tx-sender delegate)
+      (map-set delegation-power delegate (+ current-power u1))
+      (ok true)
+    )
+  )
+)
+
+(define-public (revoke-delegation)
+  (let ((delegate (unwrap! (map-get? delegations tx-sender) ERR_NO_DELEGATION)))
+    (let ((current-power (default-to u1 (map-get? delegation-power delegate))))
+      (map-delete delegations tx-sender)
+      (map-set delegation-power delegate (- current-power u1))
+      (ok true)
+    )
+  )
+)
+
+(define-public (vote-on-proposal-delegated (proposal-id uint) (vote-yes bool))
+  (let (
+      (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+      (vote-key {proposal-id: proposal-id, voter: tx-sender})
+      (vote-weight (+ u1 (default-to u0 (map-get? delegation-power tx-sender))))
+    )
+    (asserts! (is-some (map-get? members tx-sender)) ERR_NOT_MEMBER)
+    (asserts! (<= stacks-block-height (get voting-end proposal)) ERR_VOTING_ENDED)
+    (asserts! (is-none (map-get? votes vote-key)) ERR_ALREADY_VOTED)
+    (map-set votes vote-key vote-yes)
+    (if vote-yes
+      (map-set proposals proposal-id (merge proposal {
+        yes-votes: (+ (get yes-votes proposal) vote-weight)
+      }))
+      (map-set proposals proposal-id (merge proposal {
+        no-votes: (+ (get no-votes proposal) vote-weight)
+      }))
+    )
+    (ok vote-weight)
+  )
+)
+
+(define-read-only (get-delegate (member principal))
+  (map-get? delegations member)
+)
+
+(define-read-only (get-voting-power (member principal))
+  (+ u1 (default-to u0 (map-get? delegation-power member)))
+)
+
+(define-read-only (count-delegators (delegate principal))
+  (default-to u0 (map-get? delegation-power delegate))
 )
